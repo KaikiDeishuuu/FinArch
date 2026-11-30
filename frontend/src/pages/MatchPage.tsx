@@ -18,6 +18,8 @@ import { useMode } from '../hooks/useMode'
 import { useAuth } from '../hooks/useAuth'
 import { exportTransactionsPDF } from '../utils/exportTransactionsPDF'
 import { accountModeForTransactionSource } from '../utils/accountScope'
+import type { TransactionSource } from '../utils/accountScope'
+import { isEligibleMatchTransaction } from '../utils/transactionWorkflow'
 import type { TransactionWorkflowKind } from '../utils/transactionWorkflow'
 import {
   AlertTriangle,
@@ -39,13 +41,6 @@ import { cn } from '../lib/utils'
 
 type BrowserMatch = Omit<MatchResult, 'items'> & { items: Transaction[] }
 
-function isEligibleMatchTransaction(transaction: Pick<Transaction, 'direction' | 'source' | 'uploaded' | 'reimbursed'>, mode: Transaction['mode']) {
-  return transaction.source === 'personal' &&
-    transaction.direction === 'expense' &&
-    transaction.uploaded &&
-    (mode === 'life' || !transaction.reimbursed)
-}
-
 export default function MatchPage() {
   const { mode } = useMode()
 
@@ -56,10 +51,12 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
   const [target, setTarget] = useState('')
   const [tolerance, setTolerance] = useState('0.01')
   const [maxItems, setMaxItems] = useState('10')
+  const [sourceFilter, setSourceFilter] = useState<TransactionSource>('personal')
   const isLifeMode = mode === 'life'
-  const workflowKind: TransactionWorkflowKind = isLifeMode ? 'upload' : 'reimbursement'
-  const enforcedSource = 'personal' as const
-  const sourceFilter = enforcedSource
+  const isPublicAccount = sourceFilter === 'company'
+  const selectableSources: readonly TransactionSource[] = isLifeMode ? ['personal'] : ['personal', 'company']
+  const workflowKind: TransactionWorkflowKind = isLifeMode ? 'upload' : isPublicAccount ? 'settlement' : 'reimbursement'
+  const canReimburse = workflowKind === 'reimbursement'
   const [filterCategory, setFilterCategory] = useState('')
   const [filterAccount, setFilterAccount] = useState('')
   const [results, setResults] = useState<BrowserMatch[]>([])
@@ -74,7 +71,7 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
   const [reimbursedIds, setReimbursedIds] = useState<Set<string>>(new Set())
   const { rates } = useExchangeRates()
   const { data: txs = [], isSuccess: transactionsReady, isError: transactionsFailed, isFetching, refetch } = useTransactions()
-  const { data: accounts = [] } = useAccounts(accountModeForTransactionSource(enforcedSource))
+  const { data: accounts = [] } = useAccounts(accountModeForTransactionSource(sourceFilter))
   const invalidate = useInvalidateTransactions()
   const { t } = useTranslation()
   const { user } = useAuth()
@@ -90,6 +87,7 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
 
   const resetSearch = useCallback(() => {
     cancelActiveMatch()
+    setError('')
     setResults([])
     setTimePruned(false)
     setSearchTruncated(false)
@@ -99,8 +97,8 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
   }, [cancelActiveMatch])
 
   const eligibleTransactions = useMemo(
-    () => txs.filter(tx => isEligibleMatchTransaction(tx, mode)),
-    [txs, mode],
+    () => txs.filter(tx => isEligibleMatchTransaction(tx, sourceFilter, workflowKind)),
+    [txs, sourceFilter, workflowKind],
   )
   const activeAccounts = useMemo(() =>
     accounts.filter((a: Account) => a.is_active),
@@ -112,10 +110,10 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
     [eligibleTransactions],
   )
 
-  // Only offer personal accounts that currently have matchable transactions.
+  // Only offer active accounts with candidates in the selected source.
   const filteredAccounts = useMemo(() => {
-    return activeAccounts.filter((a: Account) => a.type === 'personal' && eligibleAccountIds.has(a.id))
-  }, [activeAccounts, eligibleAccountIds])
+    return activeAccounts.filter((a: Account) => a.type === sourceFilter && eligibleAccountIds.has(a.id))
+  }, [activeAccounts, sourceFilter, eligibleAccountIds])
 
   const allCategories = useMemo(
     () => Array.from(new Set(eligibleTransactions.map(tx => tx.category).filter(Boolean))).sort() as string[],
@@ -150,9 +148,9 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
   }
 
   async function handleReimburse(id: string) {
-    if (isLifeMode) return
+    if (!canReimburse) return
     const transaction = txs.find(tx => tx.id === id)
-    if (!transaction || !isEligibleMatchTransaction(transaction, 'work')) return
+    if (!transaction || !isEligibleMatchTransaction(transaction, sourceFilter, workflowKind)) return
 
     setLoadingId(id)
     try {
@@ -191,8 +189,6 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
     setConfirmId(null)
     setReimbursedIds(new Set())
 
-    // Work mode matches pending personal reimbursements. Life mode uses the
-    // same uploaded personal expenses as a read-only combination/export tool.
     const candidates = eligibleTransactions.filter(tx =>
       (!effectiveFilterCategory || tx.category === effectiveFilterCategory) &&
       (!effectiveFilterAccount || tx.account_id === effectiveFilterAccount)
@@ -277,7 +273,7 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
     <div className="max-w-4xl space-y-6">
       <PageHeader
         title={t('match.title')}
-        description={isLifeMode ? t('match.life.subtitle') : t('match.subtitle')}
+        description={t(isLifeMode ? 'match.life.subtitle' : isPublicAccount ? 'match.publicAccount.subtitle' : 'match.subtitle')}
         meta={<Badge variant="mode">{isLifeMode ? t('mode.life') : t('mode.work')}</Badge>}
       />
 
@@ -285,12 +281,15 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
         <div className="border-b border-border px-5 py-4">
           <div className="flex flex-wrap items-center gap-2">
             <Segmented aria-label={t('transactions.sourceFilterLabel')}>
-              {([enforcedSource] as const).map((key) => (
+              {selectableSources.map((key) => (
                 <SegmentedButton
                   key={key}
                   onClick={() => {
+                    if (key === sourceFilter) return
                     resetSearch()
                     setFilterAccount('')
+                    setFilterCategory('')
+                    setSourceFilter(key)
                   }}
                   aria-pressed={sourceFilter === key}
                   className="aria-pressed:text-mode"
@@ -361,7 +360,7 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
           <div>
             <p>
               <Trans
-                i18nKey={isLifeMode ? 'match.life.info.uploadedOnly' : 'match.info.uploadedOnly'}
+                i18nKey={isLifeMode ? 'match.life.info.uploadedOnly' : isPublicAccount ? 'match.publicAccount.uploadedOnly' : 'match.info.uploadedOnly'}
                 values={{ source: t(`match.sourceTabs.${sourceFilter}`) }}
                 components={{ strong: <strong /> }}
               />
@@ -521,7 +520,7 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
                         {/* Mobile: card list */}
                         <div className="md:hidden divide-y divide-border">
                           {r.items.map((item) => {
-                            const done = !isLifeMode && reimbursedIds.has(item.id)
+                            const done = canReimburse && reimbursedIds.has(item.id)
                             const confirming = confirmId === item.id
                             const busy = loadingId === item.id
                             return (
@@ -537,7 +536,7 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
                                   )}
                                   {item.note && <span className="truncate max-w-[180px]">{item.note}</span>}
                                 </div>
-                                {!isLifeMode && (done ? (
+                                {canReimburse && (done ? (
                                   <span className="inline-flex items-center gap-1 text-xs font-medium text-positive">
                                     <CheckCircle2 className="size-3.5" />
                                     {t('match.reimburse.reimbursed')}
@@ -576,12 +575,12 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
                               <th className="px-4 py-2.5 text-left font-semibold">{t('match.table.project')}</th>
                               <th className="px-4 py-2.5 text-left font-semibold">{t('match.table.note')}</th>
                               <th className="px-4 py-2.5 text-right font-semibold">{t('match.table.amount')}</th>
-                              {!isLifeMode && <th className="px-4 py-2.5 text-center font-semibold">{t('match.table.reimburse')}</th>}
+                              {canReimburse && <th className="px-4 py-2.5 text-center font-semibold">{t('match.table.reimburse')}</th>}
                             </tr>
                           </thead>
                           <tbody>
                             {r.items.map((item, idx) => {
-                              const done = !isLifeMode && reimbursedIds.has(item.id)
+                              const done = canReimburse && reimbursedIds.has(item.id)
                               const confirming = confirmId === item.id
                               const busy = loadingId === item.id
                               return (
@@ -597,7 +596,7 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
                                   </td>
                                   <td className="max-w-[140px] truncate px-4 py-2.5 text-muted-foreground" title={item.note ?? undefined}>{item.note || '—'}</td>
                                   <td className={cn('px-4 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap text-negative', done && 'text-muted-foreground line-through')}>−{fmt(item.amount_yuan, item.currency)}</td>
-                                  {!isLifeMode && <td className="px-4 py-2.5 text-center">
+                                  {canReimburse && <td className="px-4 py-2.5 text-center">
                                     {done ? (
                                       <span className="inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap text-positive">
                                         <CheckCircle2 className="size-3.5" />
@@ -626,7 +625,7 @@ function MatchPageForMode({ mode }: { mode: Transaction['mode'] }) {
                             <tr className="border-t border-border bg-muted/65">
                               <td colSpan={5} className="px-4 py-2.5 text-xs font-semibold text-muted-foreground">{t('match.results.totalRealtime')}</td>
                               <td className="px-4 py-2.5 text-right font-semibold whitespace-nowrap text-negative tabular-nums">−{fmt(cnyTotal(r), 'CNY')}</td>
-                              {!isLifeMode && <td />}
+                              {canReimburse && <td />}
                             </tr>
                           </tfoot>
                         </table>

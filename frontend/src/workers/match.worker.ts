@@ -146,25 +146,23 @@ function dfs(
   if (Math.abs(remaining) <= toleranceCents && chosen.length > 0) {
     const totalCents = targetCents - remaining
     recordResult(chosen, totalCents, targetCents, timePruned, results, maxResults, budget)
-    return
   }
-  if (idx >= items.length || chosen.length >= maxDepth) return
-  // Even taking the complete suffix cannot reach the lower tolerance bound.
-  if (remaining - suffixSums[idx] > toleranceCents) return
+  if (remaining === -toleranceCents || chosen.length >= maxDepth) return
 
-  const item = items[idx]
-  // Take item
-  chosen.push(item)
-  dfs(
-    items, idx + 1, remaining - item.amountCents, toleranceCents, maxDepth,
-    chosen, results, targetCents, timePruned, suffixSums, maxResults, budget,
-  )
-  chosen.pop()
-  // Skip item
-  dfs(
-    items, idx + 1, remaining, toleranceCents, maxDepth,
-    chosen, results, targetCents, timePruned, suffixSums, maxResults, budget,
-  )
+  // Extend each accepted combination in index order so it is recorded only once.
+  for (let i = idx; i < items.length && !budget.stopped; i += 1) {
+    if (remaining - suffixSums[i] > toleranceCents) break
+    const item = items[i]
+    const nextRemaining = remaining - item.amountCents
+    if (nextRemaining < -toleranceCents) continue
+
+    chosen.push(item)
+    dfs(
+      items, i + 1, nextRemaining, toleranceCents, maxDepth,
+      chosen, results, targetCents, timePruned, suffixSums, maxResults, budget,
+    )
+    chosen.pop()
+  }
 }
 
 function positiveInteger(value: number, fallback: number): number {

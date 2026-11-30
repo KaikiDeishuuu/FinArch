@@ -1,3 +1,5 @@
+import type { TransactionSource } from './accountScope'
+
 export type TransactionWorkflowTab = 'all' | 'unreimbursed' | 'reimbursed' | 'review'
 export type TransactionWorkflowKind = 'reimbursement' | 'settlement' | 'upload'
 export type TransactionWorkflowStage =
@@ -35,6 +37,16 @@ export function transactionWorkflowStage(
   }
 
   return transaction.uploaded ? 'uploaded' : 'pending-upload'
+}
+
+export function isEligibleMatchTransaction(
+  transaction: TransactionWorkflowState & { source: TransactionSource },
+  source: TransactionSource,
+  workflowKind: TransactionWorkflowKind,
+) {
+  if (transaction.source !== source) return false
+  const stage = transactionWorkflowStage(transaction, workflowKind)
+  return stage === 'pending-reimbursement' || stage === 'pending-settlement' || stage === 'uploaded'
 }
 
 export function isTransactionInWorkflowTab(

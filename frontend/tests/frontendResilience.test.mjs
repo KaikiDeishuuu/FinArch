@@ -352,6 +352,20 @@ function item(id, amountCents = 100) {
 
 const stableClock = () => 0
 
+test('subset matching keeps searching after a combination first enters tolerance', () => {
+  const { results } = runBoundedMatch(
+    [item('expense', 9999), item('one-cent', 1), item('two-cents', 2)],
+    10000,
+    1,
+    2,
+    20,
+    { clock: stableClock },
+  )
+
+  assert.deepEqual(results.map(result => result.totalCents), [10000, 9999, 10001])
+  assert.deepEqual(results[0].ids, ['expense', 'one-cent'])
+})
+
 test('subset matching reports candidate and result truncation', () => {
   const candidateBound = runBoundedMatch(
     [item('a'), item('b'), item('c')],
