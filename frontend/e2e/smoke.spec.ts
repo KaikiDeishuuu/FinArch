@@ -963,7 +963,7 @@ test('warns when browser-side subset matching is truncated', async ({ page }) =>
   )
 })
 
-test('match filters reset across modes and only expose currently eligible personal expenses', async ({ page }) => {
+test('match filters reset across sources and modes and keep public and personal expenses separate', async ({ page }) => {
   await mockAuthenticatedSession(page)
   await page.addInitScript(() => {
     localStorage.setItem('finarch-lang', 'en')
@@ -996,7 +996,10 @@ test('match filters reset across modes and only expose currently eligible person
   const workTransactions = [
     transaction('work-a', 'work', 'work-account-a', 'Work-only', 5),
     transaction('work-b', 'work', 'work-account-b', 'Work-secondary', 6),
-    { ...transaction('work-company-decoy', 'work', 'work-account-a', 'Company-decoy', 50), source: 'company' },
+    { ...transaction('work-company-a', 'work', 'company-account-a', 'Company-only', 50), source: 'company', settled: false },
+    { ...transaction('work-company-b', 'work', 'company-account-b', 'Company-secondary', 51), source: 'company', settled: false },
+    { ...transaction('work-company-settled', 'work', 'company-account-a', 'Company-settled', 50), source: 'company', settled: true },
+    { ...transaction('work-company-unfiled', 'work', 'company-account-a', 'Company-unfiled', 50), source: 'company', uploaded: false },
     { ...transaction('work-upload-decoy', 'work', 'work-account-a', 'Upload-decoy', 50), uploaded: false },
   ]
   const lifeTransactions = [
@@ -1012,11 +1015,16 @@ test('match filters reset across modes and only expose currently eligible person
     })
   })
   await page.route('**/api/v1/accounts**', async (route) => {
+    const mode = new URL(route.request().url()).searchParams.get('mode')
+    const publicAccounts = [
+      { id: 'company-account-a', name: 'Company Card A', type: 'company', currency: 'CNY', balance_cents: 0, balance_yuan: 0, is_active: true },
+      { id: 'company-account-b', name: 'Company Card B', type: 'company', currency: 'CNY', balance_cents: 0, balance_yuan: 0, is_active: true },
+    ]
     await route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
         success: true,
-        data: [
+        data: mode === 'work' ? publicAccounts : [
           { id: 'work-account-a', name: 'Work Wallet A', type: 'personal', currency: 'CNY', balance_cents: 0, balance_yuan: 0, is_active: true },
           { id: 'work-account-b', name: 'Work Wallet B', type: 'personal', currency: 'CNY', balance_cents: 0, balance_yuan: 0, is_active: true },
           { id: 'life-account-a', name: 'Life Wallet A', type: 'personal', currency: 'CNY', balance_cents: 0, balance_yuan: 0, is_active: true },
@@ -1032,11 +1040,38 @@ test('match filters reset across modes and only expose currently eligible person
   await page.getByRole('option', { name: 'Work Wallet A' }).click()
   const categoryFilter = page.getByRole('combobox').filter({ hasText: 'Category' })
   await categoryFilter.click()
-  await expect(page.getByRole('option', { name: 'Company-decoy' })).toHaveCount(0)
+  await expect(page.getByRole('option', { name: 'Company-only' })).toHaveCount(0)
   await expect(page.getByRole('option', { name: 'Upload-decoy' })).toHaveCount(0)
   await page.getByRole('option', { name: 'Work-only' }).click()
 
+  const publicSource = page.getByRole('button', { name: 'Public Account', exact: true })
+  await publicSource.click()
+  await expect(publicSource).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('Work Wallet A', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Work-only', { exact: true })).toHaveCount(0)
+
+  const amount = page.locator('input[type=number]').first()
+  const start = page.getByRole('button', { name: 'Start Match' })
+  await amount.fill('55')
+  await start.click()
+  await expect(page.getByText(/No matches found/)).toBeVisible()
+
+  await accountFilter.click()
+  await expect(page.getByRole('option', { name: 'Company Card B' })).toBeVisible()
+  await page.getByRole('option', { name: 'Company Card A' }).click()
+  await categoryFilter.click()
+  await expect(page.getByRole('option', { name: 'Company-settled' })).toHaveCount(0)
+  await expect(page.getByRole('option', { name: 'Company-unfiled' })).toHaveCount(0)
+  await page.getByRole('option', { name: 'Company-only' }).click()
+  await amount.fill('50')
+  await start.click()
+  await expect(page.getByText('Found 1 combinations')).toBeVisible()
+  await page.getByRole('button', { name: /Exact match/ }).click()
+  await expect(page.getByRole('button', { name: 'Export this match as PDF' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Mark reimburse/i })).toHaveCount(0)
+
   await page.getByRole('button', { name: 'LIFE', exact: true }).click()
+  await expect(publicSource).toHaveCount(0)
   await expect(page.getByRole('combobox').filter({ hasText: 'Category' })).toBeVisible()
   await expect(page.getByText('Work-only', { exact: true })).toHaveCount(0)
   await expect(page.getByText('Work Wallet A', { exact: true })).toHaveCount(0)

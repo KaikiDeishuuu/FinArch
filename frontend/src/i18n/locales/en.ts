@@ -699,6 +699,10 @@ const en = {
     match: {
       title: 'Smart Match',
       subtitle: 'Auto-find transaction combinations matching the reimbursement total',
+      publicAccount: {
+        subtitle: 'Find public expenses that add up to the settlement total',
+        uploadedOnly: 'Match <strong>uploaded, unsettled</strong> {{source}} expenses. You can review and export the results.',
+      },
       sourceTabs: {
         personal: 'Personal Account',
         company: 'Public Account',

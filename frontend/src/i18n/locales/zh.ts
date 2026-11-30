@@ -699,6 +699,10 @@ const zh = {
     match: {
       title: '智能匹配',
       subtitle: '自动搜索与报销总额精确匹配的交易组合',
+      publicAccount: {
+        subtitle: '按核销总额查找公共账户的支出组合',
+        uploadedOnly: '在<strong>已上传、未核销</strong>的{{source}}支出中查找组合，可查看与导出结果。',
+      },
       sourceTabs: {
         personal: '个人账户',
         company: '公共账户',

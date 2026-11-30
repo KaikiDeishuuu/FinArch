@@ -10,7 +10,7 @@ const addTransactionSource = readFileSync(
   new URL('../src/pages/AddTransactionPage.tsx', import.meta.url),
   'utf8',
 )
-const matchSource = readFileSync(new URL('../src/pages/MatchPage.tsx', import.meta.url), 'utf8')
+const matchSource = readFileSync(new URL('../src/pages/MatchPage.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const transactionsSource = readFileSync(new URL('../src/pages/TransactionsPage.tsx', import.meta.url), 'utf8')
 const statsSource = readFileSync(new URL('../src/pages/StatsPage.tsx', import.meta.url), 'utf8')
 const dashboardSource = readFileSync(new URL('../src/pages/DashboardPage.tsx', import.meta.url), 'utf8')
@@ -22,23 +22,11 @@ const transactionWorkflowSource = readFileSync(new URL('../src/utils/transaction
 const enLocaleSource = readFileSync(new URL('../src/i18n/locales/en.ts', import.meta.url), 'utf8')
 const zhLocaleSource = readFileSync(new URL('../src/i18n/locales/zh.ts', import.meta.url), 'utf8')
 
-const policySource = matchSource.match(
-  /function isEligibleMatchTransaction[\s\S]+?\n}\n\nexport default/,
-)?.[0].replace(/^function/, 'export function').replace(/\n\nexport default$/, '')
-
-assert.ok(policySource, 'MatchPage must keep its eligibility policy independently testable')
-
 const tempDir = mkdtempSync(join(tmpdir(), 'finarch-reimbursement-ui-policy-'))
-const compiledPath = join(tempDir, 'matchPolicy.mjs')
 const compiledAccountScopePath = join(tempDir, 'accountScope.mjs')
 const compiledTransactionWorkflowPath = join(tempDir, 'transactionWorkflow.mjs')
 const compiledEnLocalePath = join(tempDir, 'enLocale.mjs')
 const compiledZhLocalePath = join(tempDir, 'zhLocale.mjs')
-writeFileSync(compiledPath, transformSync(policySource, {
-  loader: 'ts',
-  format: 'esm',
-  target: 'es2022',
-}).code)
 writeFileSync(compiledAccountScopePath, transformSync(accountScopeSource, {
   loader: 'ts',
   format: 'esm',
@@ -59,12 +47,12 @@ writeFileSync(compiledZhLocalePath, transformSync(zhLocaleSource, {
   format: 'esm',
   target: 'es2022',
 }).code)
-const { isEligibleMatchTransaction } = await import(pathToFileURL(compiledPath).href)
 const {
   accountModeForTransactionSource,
   transactionSourceForMode,
 } = await import(pathToFileURL(compiledAccountScopePath).href)
 const {
+  isEligibleMatchTransaction,
   isTransactionInWorkflowTab,
   transactionWorkflowStage,
 } = await import(pathToFileURL(compiledTransactionWorkflowPath).href)
@@ -120,7 +108,7 @@ test('work ledgers expose both sources while reimbursement controls stay persona
   assert.match(statsSource, /isWorkMode && sourceFilter === 'personal'[\s\S]*?calculateWorkModeAdjustments/)
   assert.match(statsSource, /useAccounts\(accountLookupMode\)/)
   assert.match(transactionsSource, /useAccounts\(accountLookupMode\)/)
-  assert.match(matchSource, /useAccounts\(accountModeForTransactionSource\(enforcedSource\)\)/)
+  assert.match(matchSource, /useAccounts\(accountModeForTransactionSource\(sourceFilter\)\)/)
 })
 
 test('workflow tabs classify expenses only and leave income in All', () => {
@@ -162,7 +150,7 @@ test('PDF and transaction tabs share explicit reimbursement and upload stages', 
     /workflowKind[^\n]*isReimbursementView\s*\n\s*\? 'reimbursement'\s*\n\s*: isSettlementView \? 'settlement' : 'upload'/,
   )
   assert.match(transactionsSource, /exportTransactionsPDF\(filtered,[\s\S]*?workflowKind, accountMap\)/)
-  assert.match(matchSource, /workflowKind[^\n]*isLifeMode \? 'upload' : 'reimbursement'/)
+  assert.match(matchSource, /workflowKind[^\n]*isLifeMode \? 'upload' : isPublicAccount \? 'settlement' : 'reimbursement'/)
   assert.match(matchSource, /exportTransactionsPDF\(transactions,[\s\S]*?workflowKind, accountMap\)/)
 })
 
@@ -226,7 +214,7 @@ test('work dashboard queues unsettled public expenses without feeding reimbursem
   assert.equal(zh.dashboard.settlement.title, '待核销分析')
 })
 
-test('work matching accepts only uploaded, pending personal expenses', () => {
+test('work matching applies the selected source and its pending workflow', () => {
   const eligible = {
     source: 'personal',
     direction: 'expense',
@@ -234,13 +222,19 @@ test('work matching accepts only uploaded, pending personal expenses', () => {
     reimbursed: false,
   }
 
-  assert.equal(isEligibleMatchTransaction(eligible, 'work'), true)
-  assert.equal(isEligibleMatchTransaction({ ...eligible, source: 'company' }, 'work'), false)
-  assert.equal(isEligibleMatchTransaction({ ...eligible, direction: 'income' }, 'work'), false)
-  assert.equal(isEligibleMatchTransaction({ ...eligible, uploaded: false }, 'work'), false)
-  assert.equal(isEligibleMatchTransaction({ ...eligible, reimbursed: true }, 'work'), false)
+  const publicExpense = { ...eligible, source: 'company', settled: false }
+  assert.equal(isEligibleMatchTransaction(eligible, 'personal', 'reimbursement'), true)
+  assert.equal(isEligibleMatchTransaction(publicExpense, 'personal', 'reimbursement'), false)
+  assert.equal(isEligibleMatchTransaction(eligible, 'company', 'settlement'), false)
+  assert.equal(isEligibleMatchTransaction({ ...eligible, direction: 'income' }, 'personal', 'reimbursement'), false)
+  assert.equal(isEligibleMatchTransaction({ ...eligible, uploaded: false }, 'personal', 'reimbursement'), false)
+  assert.equal(isEligibleMatchTransaction({ ...eligible, reimbursed: true }, 'personal', 'reimbursement'), false)
+  assert.equal(isEligibleMatchTransaction(publicExpense, 'company', 'settlement'), true)
+  assert.equal(isEligibleMatchTransaction({ ...publicExpense, uploaded: false }, 'company', 'settlement'), false)
+  assert.equal(isEligibleMatchTransaction({ ...publicExpense, settled: true }, 'company', 'settlement'), false)
+  assert.equal(isEligibleMatchTransaction({ ...publicExpense, uploaded: false, settled: true }, 'company', 'settlement'), false)
   assert.match(matchSource, /<MatchPageForMode key=\{mode\} mode=\{mode\} \/>/)
-  assert.match(matchSource, /const eligibleTransactions = useMemo\([\s\S]*?isEligibleMatchTransaction\(tx, mode\)/)
+  assert.match(matchSource, /const eligibleTransactions = useMemo\([\s\S]*?isEligibleMatchTransaction\(tx, sourceFilter, workflowKind\)/)
   assert.match(matchSource, /new Set\(eligibleTransactions\.map\(tx => tx\.category\)/)
   assert.match(matchSource, /const effectiveFilterCategory = allCategories\.includes\(filterCategory\) \? filterCategory : ''/)
   assert.match(matchSource, /const effectiveFilterAccount = eligibleAccountIds\.has\(filterAccount\) \? filterAccount : ''/)
@@ -255,11 +249,12 @@ test('life matching is read-only and does not expose reimbursement actions', () 
     reimbursed: true,
   }
 
-  assert.equal(isEligibleMatchTransaction(uploadedPersonalExpense, 'life'), true)
-  assert.match(matchSource, /if \(isLifeMode\) return[\s\S]*?isEligibleMatchTransaction\(transaction, 'work'\)/)
+  assert.equal(isEligibleMatchTransaction(uploadedPersonalExpense, 'personal', 'upload'), true)
+  assert.match(matchSource, /const canReimburse = workflowKind === 'reimbursement'/)
+  assert.match(matchSource, /if \(!canReimburse\) return[\s\S]*?isEligibleMatchTransaction\(transaction, sourceFilter, workflowKind\)/)
   assert.doesNotMatch(matchSource, /toggleUploaded/)
-  assert.match(matchSource, /\{!isLifeMode && <th[^>]*>\{t\('match\.table\.reimburse'\)}/)
-  assert.match(matchSource, /\{!isLifeMode && <td className="px-4 py-2\.5 text-center">/)
+  assert.match(matchSource, /\{canReimburse && <th[^>]*>\{t\('match\.table\.reimburse'\)}/)
+  assert.match(matchSource, /\{canReimburse && <td className="px-4 py-2\.5 text-center">/)
   assert.doesNotMatch(matchSource, /match\.life\.(?:process|table\.process)/)
   assert.match(dashboardSource, /const featureCards = FEATURES\.map/)
   assert.match(dashboardSource, /titleKey: isWorkMode \? feature\.titleKey : feature\.lifeTitleKey/)
